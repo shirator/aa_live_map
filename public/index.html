@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ArcheAge Classic — Live Map</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="sidebar-header">
+        <div>
+          <h1>AA Live Map</h1>
+          <span class="subtitle">Tempo real + Treasure Maps</span>
+        </div>
+        <span id="wsBadge" class="badge badge-off">Desconectado</span>
+      </div>
+
+      <!-- Room Key -->
+      <section class="panel">
+        <div class="panel-title">Sala &amp; Chave</div>
+        <div class="row">
+          <input id="roomKeyInput" type="text" placeholder="Ex: GUILDA-2026" maxlength="48" autocomplete="off" />
+          <button id="joinBtn" class="btn btn-primary">Entrar</button>
+        </div>
+        <div class="row row-gap">
+          <button id="genKeyBtn" class="btn btn-ghost">Gerar Chave</button>
+          <button id="copyLinkBtn" class="btn btn-ghost">Copiar Link</button>
+        </div>
+        <div id="roomInfo" class="hint">Digite uma chave e compartilhe com seus amigos.</div>
+      </section>
+
+      <!-- Game Link -->
+      <section class="panel">
+        <div class="panel-title">Conexão com o Jogo</div>
+        <button id="linkFileBtn" class="btn btn-accent btn-full">
+          Conectar ao Jogo (live_state.lua)
+        </button>
+        <div class="row row-gap">
+          <button id="demoBtn" class="btn btn-ghost btn-full">Modo Demo</button>
+          <button id="calibrateBtn" class="btn btn-ghost">Calibrar</button>
+        </div>
+        <div id="gameStatus" class="hint">
+          Selecione <code>Addon/aa_live_map/live_state.lua</code> (Chrome/Edge) ou use <code>bridge.js</code>.
+        </div>
+      </section>
+
+      <!-- Map Filters -->
+      <section class="panel">
+        <div class="panel-title">Camadas &amp; Filtros</div>
+        <label class="toggle-row">
+          <input id="toggleMyMaps" type="checkbox" checked />
+          <span>Meus Treasure Maps</span>
+        </label>
+        <label class="toggle-row">
+          <input id="toggleFriendMaps" type="checkbox" checked />
+          <span>Treasure Maps dos amigos</span>
+        </label>
+        <label class="toggle-row">
+          <input id="toggleMapLines" type="checkbox" checked />
+          <span>Linhas de distância até tesouros</span>
+        </label>
+        <label class="toggle-row">
+          <input id="toggleFollowMe" type="checkbox" />
+          <span>Seguir minha posição</span>
+        </label>
+      </section>
+
+      <!-- Online Players -->
+      <section class="panel panel-scroll">
+        <div class="panel-title">
+          Jogadores na Sala <span id="playerCount" class="count-pill">0</span>
+        </div>
+        <div id="playersList" class="list-container">
+          <div class="empty-msg">Nenhum jogador transmitindo ainda.</div>
+        </div>
+      </section>
+
+      <!-- Treasure Maps -->
+      <section class="panel panel-scroll">
+        <div class="panel-title">
+          Treasure Maps <span id="mapsCount" class="count-pill">0</span>
+        </div>
+        <div id="mapsList" class="list-container">
+          <div class="empty-msg">Nenhum Treasure Map no inventário.</div>
+        </div>
+      </section>
+    </aside>
+
+    <main id="mapWrap">
+      <div id="map"></div>
+
+      <div id="calibrateBanner" class="banner hidden">
+        <span id="calibrateText"><strong>Calibração (Ponto 1/2):</strong> clique no mapa exatamente onde seu personagem está agora.</span>
+        <button id="copyCalBtn" class="btn btn-ghost btn-sm">Copiar Calibração</button>
+        <button id="resetCalBtn" class="btn btn-ghost btn-sm">Resetar</button>
+        <button id="cancelCalBtn" class="btn btn-ghost btn-sm">Cancelar</button>
+      </div>
+
+      <div id="cursorCoords" class="coords-hud">
+        Sextante: — | Shift+Clique para enviar Ping
+      </div>
+    </main>
+  </div>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script src="app.js"></script>
+</body>
+</html>
