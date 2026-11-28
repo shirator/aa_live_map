@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -18,68 +18,82 @@
       <div class="sidebar-header">
         <div>
           <h1>AA Live Map</h1>
-          <span class="subtitle">Tempo real + Treasure Maps</span>
+          <span class="subtitle">Real-time Squad &amp; Treasure Maps</span>
         </div>
-        <span id="wsBadge" class="badge badge-off">Desconectado</span>
+        <span id="wsBadge" class="badge badge-off">Disconnected</span>
       </div>
 
       <!-- Room Key -->
       <section class="panel">
-        <div class="panel-title">Sala &amp; Chave</div>
+        <div class="panel-title">Room &amp; Key</div>
         <div class="row">
-          <input id="roomKeyInput" type="text" placeholder="Ex: GUILDA-2026" maxlength="48" autocomplete="off" />
-          <button id="joinBtn" class="btn btn-primary">Entrar</button>
+          <input id="roomKeyInput" type="text" placeholder="e.g. GUILD-2026" maxlength="48" autocomplete="off" />
+          <button id="joinBtn" class="btn btn-primary">Join</button>
         </div>
         <div class="row row-gap">
-          <button id="genKeyBtn" class="btn btn-ghost">Gerar Chave</button>
-          <button id="copyLinkBtn" class="btn btn-ghost">Copiar Link</button>
+          <button id="genKeyBtn" class="btn btn-ghost">Generate Key</button>
+          <button id="copyLinkBtn" class="btn btn-ghost">Copy Invite Link</button>
         </div>
-        <div id="roomInfo" class="hint">Digite uma chave e compartilhe com seus amigos.</div>
+        <div id="roomInfo" class="hint">Enter a room key and share the invite link with your friends.</div>
       </section>
 
       <!-- Game Link -->
       <section class="panel">
-        <div class="panel-title">Conexão com o Jogo</div>
+        <div class="panel-title">Game Connection</div>
         <button id="linkFileBtn" class="btn btn-accent btn-full">
-          Conectar ao Jogo (live_state.lua)
+          Connect to Game (live_state.lua)
         </button>
         <div class="row row-gap">
-          <button id="demoBtn" class="btn btn-ghost btn-full">Modo Demo</button>
-          <button id="calibrateBtn" class="btn btn-ghost">Calibrar</button>
+          <button id="addPinBtn" class="btn btn-gold btn-full">+ Add Permanent Pin</button>
+          <button id="demoBtn" class="btn btn-ghost">Demo</button>
         </div>
         <div id="gameStatus" class="hint">
-          Selecione <code>Addon/aa_live_map/live_state.lua</code> (Chrome/Edge) ou use <code>bridge.js</code>.
+          Select <code>Addon/aa_live_map/live_state.lua</code> (Chrome/Edge).
         </div>
       </section>
 
       <!-- Map Filters -->
       <section class="panel">
-        <div class="panel-title">Camadas &amp; Filtros</div>
+        <div class="panel-title">Layers &amp; Filters</div>
+        <label class="toggle-row">
+          <input id="togglePins" type="checkbox" checked />
+          <span>Show permanent pins</span>
+        </label>
         <label class="toggle-row">
           <input id="toggleMyMaps" type="checkbox" checked />
-          <span>Meus Treasure Maps</span>
+          <span>My Treasure Maps</span>
         </label>
         <label class="toggle-row">
           <input id="toggleFriendMaps" type="checkbox" checked />
-          <span>Treasure Maps dos amigos</span>
+          <span>Friends' Treasure Maps</span>
         </label>
         <label class="toggle-row">
           <input id="toggleMapLines" type="checkbox" checked />
-          <span>Linhas de distância até tesouros</span>
+          <span>Distance lines to treasures</span>
         </label>
         <label class="toggle-row">
           <input id="toggleFollowMe" type="checkbox" />
-          <span>Seguir minha posição</span>
+          <span>Follow my position</span>
         </label>
       </section>
 
       <!-- Online Players -->
       <section class="panel panel-scroll">
         <div class="panel-title">
-          Jogadores na Sala <span id="playerCount" class="count-pill">0</span>
+          Players in Room <span id="playerCount" class="count-pill">0</span>
         </div>
         <div id="playersList" class="list-container">
-          <div class="empty-msg">Nenhum jogador transmitindo ainda.</div>
+          <div class="empty-msg">No players broadcasting yet.</div>
+        </div>
+      </section>
+
+      <!-- Permanent Pins -->
+      <section class="panel panel-scroll">
+        <div class="panel-title">
+          Saved Pins <span id="pinsCount" class="count-pill">0</span>
+        </div>
+        <div id="pinsList" class="list-container">
+          <div class="empty-msg">No saved pins. Click "+ Add Permanent Pin" or right-click the map.</div>
         </div>
       </section>
 
@@ -89,7 +103,7 @@
           Treasure Maps <span id="mapsCount" class="count-pill">0</span>
         </div>
         <div id="mapsList" class="list-container">
-          <div class="empty-msg">Nenhum Treasure Map no inventário.</div>
+          <div class="empty-msg">No Treasure Maps visible.</div>
         </div>
       </section>
     </aside>
@@ -97,15 +111,34 @@
     <main id="mapWrap">
       <div id="map"></div>
 
-      <div id="calibrateBanner" class="banner hidden">
-        <span id="calibrateText"><strong>Calibração (Ponto 1/2):</strong> clique no mapa exatamente onde seu personagem está agora.</span>
-        <button id="copyCalBtn" class="btn btn-ghost btn-sm">Copiar Calibração</button>
-        <button id="resetCalBtn" class="btn btn-ghost btn-sm">Resetar</button>
-        <button id="cancelCalBtn" class="btn btn-ghost btn-sm">Cancelar</button>
+      <div id="pinBanner" class="banner hidden">
+        <span><strong>Add Permanent Pin:</strong> click anywhere on the map to place your marker.</span>
+        <button id="cancelPinBannerBtn" class="btn btn-ghost btn-sm">Cancel</button>
+      </div>
+
+      <!-- Pin Creation Modal -->
+      <div id="pinModal" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <div class="modal-title">New Permanent Pin</div>
+          <div id="pinModalCoords" class="hint">Sextant: —</div>
+          <input id="pinLabelInput" type="text" placeholder="e.g. Guild House, World Boss, Trade Spot..." maxlength="40" autocomplete="off" />
+          <div class="pin-types" id="pinTypeGrid">
+            <button type="button" class="pin-type-btn active" data-icon="🏠" data-color="#38bdf8">🏠 House</button>
+            <button type="button" class="pin-type-btn" data-icon="⭐" data-color="#f59e0b">⭐ Star</button>
+            <button type="button" class="pin-type-btn" data-icon="⚔️" data-color="#ef4444">⚔️ PvP / Boss</button>
+            <button type="button" class="pin-type-btn" data-icon="⚓" data-color="#14b8a6">⚓ Port / Sea</button>
+            <button type="button" class="pin-type-btn" data-icon="🌾" data-color="#22c55e">🌾 Farm</button>
+            <button type="button" class="pin-type-btn" data-icon="💎" data-color="#a855f7">💎 Loot</button>
+          </div>
+          <div class="row row-gap">
+            <button id="savePinBtn" class="btn btn-primary btn-full">Save Pin</button>
+            <button id="closePinModalBtn" class="btn btn-ghost">Cancel</button>
+          </div>
+        </div>
       </div>
 
       <div id="cursorCoords" class="coords-hud">
-        Sextante: — | Shift+Clique para enviar Ping
+        Sextant: — | Right-click = Permanent Pin | Shift+Click = Temp Ping
       </div>
     </main>
   </div>

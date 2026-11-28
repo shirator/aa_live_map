@@ -3,10 +3,7 @@
   const WORLD_MAX = 32768;
 
   // Mathematically exact 1:1 world mapping (0..32768 world units == 0..256 CRS.Simple units).
-  // Generated directly from compact.sqlite3 zone_groups (x, y, w, h) — zero distortion everywhere!
-  const CAL_STORAGE_KEY = "aa_live_map_cal_v9";
-  const DEFAULT_CAL = { offsetX: 0, offsetY: 0, scaleX: 256, scaleY: 256 };
-  let cal = loadCalibration();
+  const cal = { offsetX: 0, offsetY: 0, scaleX: 256, scaleY: 256 };
 
   const FIREBASE_DB_URL = "https://aa-live-map-default-rtdb.firebaseio.com";
   const STALE_MS = 45_000;
@@ -30,9 +27,11 @@
   let lastMovedCoords = null;
   let demoTimer = null;
   let demoAngle = 0;
-  let calibrating = false;
-  let calPoint1 = null;
-  let latestSnapshot = { players: [], pings: [] };
+  let placingPin = false;
+  let pendingPinCoords = null;
+  let selectedPinIcon = "🏠";
+  let selectedPinColor = "#38bdf8";
+  let latestSnapshot = { players: [], pings: [], markers: [] };
 
   function hashStr(s) {
     let h = 0;
@@ -59,40 +58,29 @@
   const copyLinkBtn = document.getElementById("copyLinkBtn");
   const roomInfo = document.getElementById("roomInfo");
   const linkFileBtn = document.getElementById("linkFileBtn");
+  const addPinBtn = document.getElementById("addPinBtn");
   const demoBtn = document.getElementById("demoBtn");
-  const calibrateBtn = document.getElementById("calibrateBtn");
-  const calibrateBanner = document.getElementById("calibrateBanner");
-  const calibrateText = document.getElementById("calibrateText");
-  const copyCalBtn = document.getElementById("copyCalBtn");
-  const resetCalBtn = document.getElementById("resetCalBtn");
-  const cancelCalBtn = document.getElementById("cancelCalBtn");
   const gameStatus = document.getElementById("gameStatus");
+  const togglePins = document.getElementById("togglePins");
   const toggleMyMaps = document.getElementById("toggleMyMaps");
   const toggleFriendMaps = document.getElementById("toggleFriendMaps");
   const toggleMapLines = document.getElementById("toggleMapLines");
   const toggleFollowMe = document.getElementById("toggleFollowMe");
   const playersList = document.getElementById("playersList");
+  const pinsList = document.getElementById("pinsList");
   const mapsList = document.getElementById("mapsList");
   const playerCount = document.getElementById("playerCount");
+  const pinsCount = document.getElementById("pinsCount");
   const mapsCount = document.getElementById("mapsCount");
   const cursorCoords = document.getElementById("cursorCoords");
-
-  function loadCalibration() {
-    try {
-      const raw = localStorage.getItem(CAL_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Number.isFinite(parsed.scaleX) && Number.isFinite(parsed.scaleY)) {
-          return { ...DEFAULT_CAL, ...parsed };
-        }
-      }
-    } catch {}
-    return { ...DEFAULT_CAL };
-  }
-
-  function saveCalibration() {
-    localStorage.setItem(CAL_STORAGE_KEY, JSON.stringify(cal));
-  }
+  const pinBanner = document.getElementById("pinBanner");
+  const cancelPinBannerBtn = document.getElementById("cancelPinBannerBtn");
+  const pinModal = document.getElementById("pinModal");
+  const pinModalCoords = document.getElementById("pinModalCoords");
+  const pinLabelInput = document.getElementById("pinLabelInput");
+  const pinTypeGrid = document.getElementById("pinTypeGrid");
+  const savePinBtn = document.getElementById("savePinBtn");
+  const closePinModalBtn = document.getElementById("closePinModalBtn");
 
   // Coordinate conversions
   function worldToLatLng(worldX, worldY) {
@@ -124,7 +112,7 @@
   }
 
   // =========================================================
-  // Leaflet Map (CRS.Simple + Local 8K Tiles /map/{z}/{x}/{y}.jpg)
+  // Leaflet Map (CRS.Simple + Local 8K Exact World Tiles)
   // =========================================================
   const TRANSPARENT_TILE =
     "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
@@ -146,7 +134,7 @@
     minZoom: 1,
     maxZoom: 6,
     zoom: 2,
-    center: [110, 128],
+    center: [120, 130],
     maxBounds: [[-10, -10], [266, 266]],
     maxBoundsViscosity: 0.85,
   });
@@ -160,55 +148,22 @@
     errorTileUrl: TRANSPARENT_TILE,
   }).addTo(map);
 
+  const markerLayer = L.layerGroup().addTo(map);
   const playerLayer = L.layerGroup().addTo(map);
   const treasureLayer = L.layerGroup().addTo(map);
   const lineLayer = L.layerGroup().addTo(map);
   const pingLayer = L.layerGroup().addTo(map);
 
-  function renderAuroriaOverlays() {}
-
   map.on("mousemove", (e) => {
     const { worldX, worldY } = latLngToWorld(e.latlng.lat, e.latlng.lng);
     const sex = worldToSextant(worldX, worldY);
-    cursorCoords.textContent = `Sextante: ${sex}  |  X: ${worldX}, Y: ${worldY}  |  Shift+Clique = Ping`;
+    cursorCoords.textContent = `Sextant: ${sex}  |  X: ${worldX}, Y: ${worldY}  |  Right-click = Permanent Pin  |  Shift+Click = Temp Ping`;
   });
 
   map.on("click", (e) => {
-    if (calibrating) {
-      const myEntry = getMyEntry();
-      if (!myEntry || !myEntry.player) {
-        alert("Conecte ao jogo primeiro para calibrar com sua posição atual.");
-        return;
-      }
-      const p = myEntry.player;
-      if (!calPoint1) {
-        // Point 1: immediately snap offset AND save Point 1 for optional Point 2 scale calibration
-        calPoint1 = { worldX: p.worldX, worldY: p.worldY, lat: e.latlng.lat, lng: e.latlng.lng };
-        cal.offsetX = e.latlng.lng - (p.worldX / WORLD_MAX) * cal.scaleX;
-        cal.offsetY = e.latlng.lat - (p.worldY / WORLD_MAX) * cal.scaleY;
-        saveCalibration();
-        renderSnapshot();
-        calibrateText.innerHTML =
-          "<strong>Ponto 1 salvo!</strong> Agora dê teleporte para um local bem longe (ex: Auroria ou Marianople) e clique onde você apareceu para calibrar a escala 100% (ou clique em Cancelar se já estiver bom).";
-      } else {
-        // Point 2: solve exact linear scale + offset from both points!
-        const dxW = p.worldX - calPoint1.worldX;
-        const dyW = p.worldY - calPoint1.worldY;
-        if (Math.abs(dxW) < 2000 || Math.abs(dyW) < 2000) {
-          alert("Os 2 pontos precisam estar bem distantes no X e no Y (ex: Austera e Auroria/Diamond Shores) para calcular a escala exata!");
-          return;
-        }
-        cal.scaleX = ((e.latlng.lng - calPoint1.lng) * WORLD_MAX) / dxW;
-        cal.scaleY = ((e.latlng.lat - calPoint1.lat) * WORLD_MAX) / dyW;
-        cal.offsetX = calPoint1.lng - (calPoint1.worldX / WORLD_MAX) * cal.scaleX;
-        cal.offsetY = calPoint1.lat - (calPoint1.worldY / WORLD_MAX) * cal.scaleY;
-        saveCalibration();
-        calPoint1 = null;
-        renderSnapshot();
-        calibrateText.innerHTML =
-          `<strong>Calibração 2 Pontos concluída!</strong> Clique em <b>Copiar Calibração</b> para mandar os valores exatos. ` +
-          `(${cal.offsetX.toFixed(2)}, ${cal.offsetY.toFixed(2)}, ${cal.scaleX.toFixed(2)}, ${cal.scaleY.toFixed(2)})`;
-      }
+    if (placingPin) {
+      setPlacingPin(false);
+      openPinModal(e.latlng.lat, e.latlng.lng);
       return;
     }
 
@@ -216,7 +171,7 @@
       const { worldX, worldY } = latLngToWorld(e.latlng.lat, e.latlng.lng);
       const sextant = worldToSextant(worldX, worldY);
       const myEntry = getMyEntry();
-      const author = myEntry && myEntry.player ? myEntry.player.name : "Amigo";
+      const author = myEntry && myEntry.player ? myEntry.player.name : "Friend";
       const pingRef = fbDb.ref(`rooms/${currentRoomKey}/pings`).push();
       pingRef.set({
         author,
@@ -231,16 +186,61 @@
     }
   });
 
-  function setCalibrating(on) {
-    calibrating = on;
-    if (!on) calPoint1 = null;
-    if (on && calibrateText) {
-      calibrateText.innerHTML =
-        "<strong>Calibração (Ponto 1/2):</strong> dê zoom e clique no mapa exatamente onde seu personagem está agora.";
+  map.on("contextmenu", (e) => {
+    if (!currentRoomKey) {
+      roomInfo.textContent = "Join or generate a room key first to save permanent pins.";
+      return;
     }
-    calibrateBanner.classList.toggle("hidden", !on);
+    setPlacingPin(false);
+    openPinModal(e.latlng.lat, e.latlng.lng);
+  });
+
+  function setPlacingPin(on) {
+    placingPin = on;
+    pinBanner.classList.toggle("hidden", !on);
     document.getElementById("map").style.cursor = on ? "crosshair" : "";
   }
+
+  function openPinModal(lat, lng) {
+    const { worldX, worldY } = latLngToWorld(lat, lng);
+    const sextant = worldToSextant(worldX, worldY);
+    pendingPinCoords = { worldX, worldY, sextant };
+    pinModalCoords.textContent = `Sextant: ${sextant} (X: ${worldX}, Y: ${worldY})`;
+    pinLabelInput.value = "";
+    pinModal.classList.remove("hidden");
+    setTimeout(() => pinLabelInput.focus(), 40);
+  }
+
+  function closePinModal() {
+    pinModal.classList.add("hidden");
+    pendingPinCoords = null;
+  }
+
+  function savePermanentPin() {
+    if (!pendingPinCoords || !fbDb || !currentRoomKey) return;
+    const label = pinLabelInput.value.trim() || "Saved Pin";
+    const myEntry = getMyEntry();
+    const author = myEntry && myEntry.player ? myEntry.player.name : "Squad";
+    fbDb.ref(`rooms/${currentRoomKey}/markers`).push({
+      label: label.slice(0, 40),
+      icon: selectedPinIcon,
+      color: selectedPinColor,
+      author,
+      worldX: pendingPinCoords.worldX,
+      worldY: pendingPinCoords.worldY,
+      sextant: pendingPinCoords.sextant,
+      createdAt: Date.now(),
+    });
+    closePinModal();
+  }
+
+  function deletePermanentPin(markerId) {
+    if (!fbDb || !currentRoomKey || !markerId) return;
+    fbDb.ref(`rooms/${currentRoomKey}/markers/${markerId}`).remove().catch(() => {});
+  }
+
+  // Expose delete handler for popup buttons
+  window.__aaDeletePin = deletePermanentPin;
 
   // Load zones.json for readable zone names
   fetch("data/zones.json")
@@ -311,7 +311,7 @@
       return id;
     }
     function parseTable() {
-      i++; // {
+      i++;
       const obj = {};
       const arr = [];
       let hasNamed = false;
@@ -357,15 +357,14 @@
   function connectRoom(roomKey) {
     const cleanKey = String(roomKey || "").trim().replace(/[^a-zA-Z0-9_\-]/g, "");
     if (cleanKey.length < 3) {
-      roomInfo.textContent = "A chave precisa ter pelo menos 3 caracteres.";
+      roomInfo.textContent = "Room key must be at least 3 characters.";
       return;
     }
     if (!fbDb) {
-      roomInfo.textContent = "Firebase não carregou. Recarregue a página.";
+      roomInfo.textContent = "Firebase failed to load. Please refresh the page.";
       return;
     }
 
-    // Leave previous room cleanly
     if (roomRef) {
       roomRef.off();
       if (myPlayerRef) {
@@ -381,9 +380,9 @@
     url.searchParams.set("key", cleanKey);
     window.history.replaceState({}, "", url.toString());
 
-    wsBadge.textContent = "Conectado";
+    wsBadge.textContent = "Connected";
     wsBadge.className = "badge badge-on";
-    roomInfo.textContent = `Na sala "${cleanKey}". Compartilhe o link com amigos!`;
+    roomInfo.textContent = `Room "${cleanKey}" active. Share the invite link with friends!`;
 
     roomRef = fbDb.ref(`rooms/${cleanKey}`);
     myPlayerRef = fbDb.ref(`rooms/${cleanKey}/players/${myPeerId}`);
@@ -416,12 +415,21 @@
         }
       }
 
-      latestSnapshot = { players, pings };
+      const markers = [];
+      const rawMarkers = val.markers || {};
+      for (const [id, m] of Object.entries(rawMarkers)) {
+        if (m && Number.isFinite(Number(m.worldX)) && Number.isFinite(Number(m.worldY))) {
+          markers.push({ id, ...m });
+        }
+      }
+      markers.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      latestSnapshot = { players, pings, markers };
       renderSnapshot();
     }, (err) => {
-      wsBadge.textContent = "Erro";
+      wsBadge.textContent = "Error";
       wsBadge.className = "badge badge-off";
-      roomInfo.textContent = "Erro Firebase: " + (err && err.message ? err.message : "sem permissão");
+      roomInfo.textContent = "Firebase error: " + (err && err.message ? err.message : "permission denied");
     });
 
     if (lastLocalState) pushStateToServer(lastLocalState);
@@ -458,19 +466,18 @@
           lastSeen: Date.now(),
         }],
         pings: latestSnapshot.pings || [],
+        markers: latestSnapshot.markers || [],
       };
       renderSnapshot();
     }
   }
 
-  // Keep AFK timers & ping expiration fresh every 5s
   setInterval(() => {
     if (latestSnapshot.players.length > 0 || latestSnapshot.pings.length > 0) {
       renderSnapshot();
     }
   }, 5000);
 
-  // Heartbeat keep-alive while connected so Firebase never marks stationary player stale
   setInterval(() => {
     if (lastLocalState && myPlayerRef && currentRoomKey) {
       myPlayerRef.update({ lastSeen: Date.now() }).catch(() => {});
@@ -478,7 +485,7 @@
   }, 15000);
 
   // =========================================================
-  // File System Access API + IndexedDB Handle Persistence (Chrome / Edge)
+  // File System Access API + IndexedDB Handle Persistence
   // =========================================================
   const IDB_NAME = "aa_live_map_db";
   const IDB_STORE = "handles";
@@ -527,7 +534,7 @@
     if (filePollTimer) clearInterval(filePollTimer);
     await pollFileOnce();
     filePollTimer = setInterval(pollFileOnce, 500);
-    linkFileBtn.textContent = "Conectado ao Jogo (Trocar arquivo)";
+    linkFileBtn.textContent = "Connected to Game (Change file)";
   }
 
   async function tryRestoreSavedHandle() {
@@ -541,19 +548,17 @@
         return;
       }
     } catch {}
-    linkFileBtn.textContent = "Reconectar ao Jogo (1 clique)";
-    gameStatus.textContent = "Arquivo salvo! Clique acima para reconectar instantaneamente.";
+    linkFileBtn.textContent = "Reconnect to Game (1 click)";
+    gameStatus.textContent = "File remembered! Click above to reconnect instantly.";
   }
 
   async function linkGameFile() {
     if (!window.showOpenFilePicker) {
       gameStatus.innerHTML =
-        'Seu navegador não suporta leitura direta de arquivo. Use <b>Chrome/Edge</b> ou rode <code>node bridge.js --key ' +
-        (currentRoomKey || "SUA-CHAVE") + "</code>.";
+        "Your browser does not support direct file reading. Please use <b>Chrome</b> or <b>Edge</b>.";
       return;
     }
     try {
-      // If we already have a remembered handle waiting for permission, re-request in 1 click without file picker!
       if (fileHandle && !filePollTimer && fileHandle.requestPermission) {
         const perm = await fileHandle.requestPermission({ mode: "read" });
         if (perm === "granted") {
@@ -569,7 +574,7 @@
       await startPollingHandle(handle);
     } catch (err) {
       if (err && err.name !== "AbortError") {
-        gameStatus.textContent = "Erro ao abrir arquivo: " + err.message;
+        gameStatus.textContent = "Error opening file: " + err.message;
       }
     }
   }
@@ -586,7 +591,7 @@
         const maps = Array.isArray(parsed.treasureMaps) ? parsed.treasureMaps : [];
         pushStateToServer({ player: parsed.player, treasureMaps: maps });
         const nowStr = new Date().toLocaleTimeString();
-        gameStatus.textContent = `Transmitindo: ${parsed.player.name} (${maps.length} mapas) • ${nowStr}`;
+        gameStatus.textContent = `Live: ${parsed.player.name} (${maps.length} maps) • ${nowStr}`;
       }
     } catch {
       // ignore transient write lock
@@ -594,21 +599,21 @@
   }
 
   // =========================================================
-  // Demo Mode (test without launching ArcheAge)
+  // Demo Mode
   // =========================================================
   function startDemo() {
     if (demoTimer) { stopDemo(); return; }
-    demoBtn.textContent = "Parar Demo";
-    gameStatus.textContent = "Modo Demo ativo (simulando você + Treasure Maps).";
+    demoBtn.textContent = "Stop";
+    gameStatus.textContent = "Demo Mode active (simulating player + Treasure Maps).";
     const tick = () => {
       demoAngle += 0.15;
-      const wx = Math.round(13800 + Math.cos(demoAngle) * 700);
-      const wy = Math.round(12900 + Math.sin(demoAngle) * 700);
+      const wx = Math.round(16780 + Math.cos(demoAngle) * 500);
+      const wy = Math.round(9116 + Math.sin(demoAngle) * 500);
       pushStateToServer({
         player: {
-          name: "Você (Demo)",
-          faction: "Nuia",
-          zoneId: 5,
+          name: "You (Demo)",
+          faction: "Haranya",
+          zoneId: 4,
           hpPct: 94,
           worldX: wx,
           worldY: wy,
@@ -631,14 +636,6 @@
             worldY: 14100,
             sextant: worldToSextant(19500, 14100),
           },
-          {
-            slot: 24,
-            name: "Treasure Map with Coordinates",
-            kind: "coords",
-            worldX: 11200,
-            worldY: 10200,
-            sextant: worldToSextant(11200, 10200),
-          },
         ],
       });
     };
@@ -650,7 +647,7 @@
     if (demoTimer) {
       clearInterval(demoTimer);
       demoTimer = null;
-      demoBtn.textContent = "Modo Demo";
+      demoBtn.textContent = "Demo";
     }
   }
 
@@ -663,6 +660,7 @@
   // Render Map Markers & Sidebar Lists
   // =========================================================
   function renderSnapshot() {
+    markerLayer.clearLayers();
     playerLayer.clearLayers();
     treasureLayer.clearLayers();
     lineLayer.clearLayers();
@@ -670,13 +668,14 @@
 
     const players = latestSnapshot.players || [];
     const pings = latestSnapshot.pings || [];
+    const markers = latestSnapshot.markers || [];
     const myEntry = getMyEntry();
     const myPlayer = myEntry ? myEntry.player : null;
 
     // 1. Render Players
     playerCount.textContent = String(players.length);
     if (players.length === 0) {
-      playersList.innerHTML = '<div class="empty-msg">Nenhum jogador transmitindo ainda.</div>';
+      playersList.innerHTML = '<div class="empty-msg">No players broadcasting yet.</div>';
     } else {
       playersList.innerHTML = "";
     }
@@ -689,8 +688,7 @@
       const isMe = entry.peerId === myPeerId;
       const pos = worldToLatLng(p.worldX, p.worldY);
       const zoneObj = zonesMap[String(p.zoneId)];
-      const zoneName = zoneObj ? zoneObj.name : (p.zoneId ? `Zona #${p.zoneId}` : "Oceano / Mundo");
-
+      const zoneName = zoneObj ? zoneObj.name : (p.zoneId ? `Zone #${p.zoneId}` : "Open Sea");
       const isAfk = Boolean(p.afk);
       const idleMin = p.idleSec ? Math.floor(p.idleSec / 60) : 0;
       const afkLabel = isAfk ? (idleMin >= 1 ? `AFK ${idleMin}m` : "AFK") : "";
@@ -707,9 +705,9 @@
       L.marker(pos, { icon })
         .bindPopup(
           `<strong>${escapeHtml(p.name)}</strong>${isAfk ? ` <span class="afk-pill">${afkLabel}</span>` : ""}<br/>` +
-          `Zona: ${escapeHtml(zoneName)}<br/>` +
+          `Zone: ${escapeHtml(zoneName)}<br/>` +
           `HP: ${p.hpPct}%<br/>` +
-          `Sextante: ${escapeHtml(p.sextant || worldToSextant(p.worldX, p.worldY))}`
+          `Sextant: ${escapeHtml(p.sextant || worldToSextant(p.worldX, p.worldY))}`
         )
         .addTo(playerLayer);
 
@@ -717,21 +715,19 @@
         map.panTo(pos, { animate: true, duration: 0.4 });
       }
 
-      // Sidebar card
       const card = document.createElement("div");
       card.className = "list-item" + (isAfk ? " list-item-afk" : "");
       card.innerHTML = `
         <div class="item-top">
-          <span><span class="dot" style="background:${isAfk ? "#94a3b8" : entry.color}"></span>${escapeHtml(p.name)}${isMe ? " (Você)" : ""}${isAfk ? ` <span class="afk-pill">${afkLabel}</span>` : ""}</span>
+          <span><span class="dot" style="background:${isAfk ? "#94a3b8" : entry.color}"></span>${escapeHtml(p.name)}${isMe ? " (You)" : ""}${isAfk ? ` <span class="afk-pill">${afkLabel}</span>` : ""}</span>
           <span>${p.hpPct}%</span>
         </div>
         <div class="item-sub">${escapeHtml(zoneName)} • ${escapeHtml(p.sextant || "")}</div>
         <div class="hp-bar"><div class="hp-fill" style="width:${p.hpPct}%"></div></div>
       `;
-      card.onclick = () => map.setView(pos, Math.max(map.getZoom(), 5));
+      card.onclick = () => map.setView(pos, Math.max(map.getZoom(), 4));
       playersList.appendChild(card);
 
-      // Collect treasure maps
       const showMapsForPeer = isMe ? toggleMyMaps.checked : toggleFriendMaps.checked;
       if (showMapsForPeer && Array.isArray(entry.treasureMaps)) {
         for (const tm of entry.treasureMaps) {
@@ -745,10 +741,68 @@
       }
     }
 
-    // 2. Render Treasure Maps
+    // 2. Render Permanent Saved Pins
+    pinsCount.textContent = String(markers.length);
+    if (markers.length === 0) {
+      pinsList.innerHTML = '<div class="empty-msg">No saved pins. Click "+ Add Permanent Pin" or right-click the map.</div>';
+    } else {
+      pinsList.innerHTML = "";
+    }
+
+    for (const mk of markers) {
+      const pos = worldToLatLng(mk.worldX, mk.worldY);
+      const pinColor = mk.color || "#38bdf8";
+      const pinIcon = mk.icon || "⭐";
+      let distMeters = null;
+      if (myPlayer) {
+        distMeters = Math.round(Math.hypot(mk.worldX - myPlayer.worldX, mk.worldY - myPlayer.worldY));
+      }
+
+      if (togglePins.checked) {
+        const icon = L.divIcon({
+          className: "",
+          html: `<div class="saved-pin">
+            <div class="saved-pin-badge" style="background:${pinColor}">${pinIcon}</div>
+            <div class="saved-pin-tag">${escapeHtml(mk.label)}</div>
+          </div>`,
+          iconSize: [0, 0],
+        });
+
+        L.marker(pos, { icon })
+          .bindPopup(
+            `<strong>${pinIcon} ${escapeHtml(mk.label)}</strong><br/>` +
+            `Added by: ${escapeHtml(mk.author || "Squad")}<br/>` +
+            `Sextant: ${escapeHtml(mk.sextant || worldToSextant(mk.worldX, mk.worldY))}` +
+            (distMeters !== null ? `<br/>Distance: <strong>${distMeters}m</strong>` : "") +
+            `<br/><div style="margin-top:6px"><button class="btn-danger-sm" onclick="window.__aaDeletePin('${escapeHtml(mk.id)}')">Delete Pin</button></div>`
+          )
+          .addTo(markerLayer);
+      }
+
+      const card = document.createElement("div");
+      card.className = "list-item";
+      card.innerHTML = `
+        <div class="item-top">
+          <span>${pinIcon} ${escapeHtml(mk.label)}</span>
+          <button class="btn-danger-sm" title="Delete pin">×</button>
+        </div>
+        <div class="item-sub">${escapeHtml(mk.sextant || "")}${distMeters !== null ? ` • ${distMeters}m` : ""}</div>
+      `;
+      card.onclick = (ev) => {
+        if (ev.target && ev.target.tagName === "BUTTON") {
+          ev.stopPropagation();
+          deletePermanentPin(mk.id);
+          return;
+        }
+        map.setView(pos, Math.max(map.getZoom(), 4));
+      };
+      pinsList.appendChild(card);
+    }
+
+    // 3. Render Treasure Maps
     mapsCount.textContent = String(allVisibleMaps.length);
     if (allVisibleMaps.length === 0) {
-      mapsList.innerHTML = '<div class="empty-msg">Nenhum Treasure Map visível.</div>';
+      mapsList.innerHTML = '<div class="empty-msg">No Treasure Maps visible.</div>';
     } else {
       mapsList.innerHTML = "";
     }
@@ -772,9 +826,9 @@
       L.marker(pos, { icon })
         .bindPopup(
           `<strong>${escapeHtml(tm.name)}</strong><br/>` +
-          `Dono: ${escapeHtml(tm.ownerName)} (Slot ${tm.slot})<br/>` +
-          `Sextante: ${escapeHtml(tm.sextant || worldToSextant(tm.worldX, tm.worldY))}` +
-          (distMeters !== null ? `<br/>Distância: <strong>${distMeters}m</strong>` : "")
+          `Owner: ${escapeHtml(tm.ownerName)} (Slot ${tm.slot})<br/>` +
+          `Sextant: ${escapeHtml(tm.sextant || worldToSextant(tm.worldX, tm.worldY))}` +
+          (distMeters !== null ? `<br/>Distance: <strong>${distMeters}m</strong>` : "")
         )
         .addTo(treasureLayer);
 
@@ -796,11 +850,11 @@
         </div>
         <div class="item-sub">${escapeHtml(tm.ownerName)} • ${escapeHtml(tm.sextant || "")}</div>
       `;
-      card.onclick = () => map.setView(pos, Math.max(map.getZoom(), 5));
+      card.onclick = () => map.setView(pos, Math.max(map.getZoom(), 4));
       mapsList.appendChild(card);
     }
 
-    // 3. Render Pings
+    // 4. Render Temporary Pings
     for (const ping of pings) {
       const pos = worldToLatLng(ping.worldX, ping.worldY);
       const icon = L.divIcon({
@@ -839,44 +893,45 @@
 
   copyLinkBtn.onclick = async () => {
     if (!currentRoomKey) {
-      roomInfo.textContent = "Entre ou gere uma chave primeiro.";
+      roomInfo.textContent = "Join or generate a room key first.";
       return;
     }
     try {
       await navigator.clipboard.writeText(window.location.href);
-      roomInfo.textContent = "Link copiado! Mande para seus amigos.";
+      roomInfo.textContent = "Invite link copied! Send it to your friends.";
     } catch {
-      roomInfo.textContent = "Copie a URL da barra de endereço.";
+      roomInfo.textContent = "Copy the URL from your browser address bar.";
     }
   };
 
   linkFileBtn.onclick = linkGameFile;
   demoBtn.onclick = startDemo;
-  calibrateBtn.onclick = () => setCalibrating(!calibrating);
-  cancelCalBtn.onclick = () => setCalibrating(false);
-  copyCalBtn.onclick = async () => {
-    const txt = JSON.stringify({
-      offsetX: Number(cal.offsetX.toFixed(3)),
-      offsetY: Number(cal.offsetY.toFixed(3)),
-      scaleX: Number(cal.scaleX.toFixed(3)),
-      scaleY: Number(cal.scaleY.toFixed(3)),
-    });
-    try {
-      await navigator.clipboard.writeText(txt);
-      calibrateText.innerHTML = `<strong>Copiado!</strong> ${txt}`;
-    } catch {
-      prompt("Copie estes valores:", txt);
-    }
-  };
-  resetCalBtn.onclick = () => {
-    cal = { ...DEFAULT_CAL };
-    calPoint1 = null;
-    saveCalibration();
-    setCalibrating(false);
-    renderAuroriaOverlays();
-    renderSnapshot();
-  };
 
+  addPinBtn.onclick = () => {
+    if (!currentRoomKey) {
+      roomInfo.textContent = "Join or generate a room key first to save permanent pins.";
+      return;
+    }
+    setPlacingPin(!placingPin);
+  };
+  cancelPinBannerBtn.onclick = () => setPlacingPin(false);
+  closePinModalBtn.onclick = closePinModal;
+  savePinBtn.onclick = savePermanentPin;
+  pinLabelInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") savePermanentPin();
+    if (e.key === "Escape") closePinModal();
+  });
+
+  pinTypeGrid.addEventListener("click", (e) => {
+    const btn = e.target.closest(".pin-type-btn");
+    if (!btn) return;
+    pinTypeGrid.querySelectorAll(".pin-type-btn").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    selectedPinIcon = btn.dataset.icon || "⭐";
+    selectedPinColor = btn.dataset.color || "#38bdf8";
+  });
+
+  togglePins.onchange = renderSnapshot;
   toggleMyMaps.onchange = renderSnapshot;
   toggleFriendMaps.onchange = renderSnapshot;
   toggleMapLines.onchange = renderSnapshot;
