@@ -25,8 +25,6 @@
   let lastLocalState = null;
   let lastMovedAt = Date.now();
   let lastMovedCoords = null;
-  let demoTimer = null;
-  let demoAngle = 0;
   let placingPin = false;
   let pendingPinCoords = null;
   let selectedPinIcon = "🏠";
@@ -59,19 +57,13 @@
   const roomInfo = document.getElementById("roomInfo");
   const linkFileBtn = document.getElementById("linkFileBtn");
   const addPinBtn = document.getElementById("addPinBtn");
-  const demoBtn = document.getElementById("demoBtn");
   const gameStatus = document.getElementById("gameStatus");
   const togglePins = document.getElementById("togglePins");
-  const toggleMyMaps = document.getElementById("toggleMyMaps");
-  const toggleFriendMaps = document.getElementById("toggleFriendMaps");
-  const toggleMapLines = document.getElementById("toggleMapLines");
   const toggleFollowMe = document.getElementById("toggleFollowMe");
   const playersList = document.getElementById("playersList");
   const pinsList = document.getElementById("pinsList");
-  const mapsList = document.getElementById("mapsList");
   const playerCount = document.getElementById("playerCount");
   const pinsCount = document.getElementById("pinsCount");
-  const mapsCount = document.getElementById("mapsCount");
   const cursorCoords = document.getElementById("cursorCoords");
   const pinBanner = document.getElementById("pinBanner");
   const cancelPinBannerBtn = document.getElementById("cancelPinBannerBtn");
@@ -150,8 +142,6 @@
 
   const markerLayer = L.layerGroup().addTo(map);
   const playerLayer = L.layerGroup().addTo(map);
-  const treasureLayer = L.layerGroup().addTo(map);
-  const lineLayer = L.layerGroup().addTo(map);
   const pingLayer = L.layerGroup().addTo(map);
 
   map.on("mousemove", (e) => {
@@ -239,7 +229,6 @@
     fbDb.ref(`rooms/${currentRoomKey}/markers/${markerId}`).remove().catch(() => {});
   }
 
-  // Expose delete handler for popup buttons
   window.__aaDeletePin = deletePermanentPin;
 
   // Load zones.json for readable zone names
@@ -402,7 +391,6 @@
           peerId,
           color: entry.color || "#38bdf8",
           player: { ...entry.player, afk: isAfk, idleSec },
-          treasureMaps: Array.isArray(entry.treasureMaps) ? entry.treasureMaps : [],
           lastSeen: entry.lastSeen || now,
         });
       }
@@ -451,7 +439,6 @@
       myPlayerRef.set({
         color: myColor,
         player: state.player,
-        treasureMaps: state.treasureMaps || [],
         lastSeen: Date.now(),
         lastMovedAt,
       }).catch(() => {});
@@ -462,7 +449,6 @@
           peerId: myPeerId,
           color: myColor,
           player: { ...state.player, afk: Boolean(state.player.afk) || idleSec >= AFK_IDLE_SEC, idleSec },
-          treasureMaps: state.treasureMaps || [],
           lastSeen: Date.now(),
         }],
         pings: latestSnapshot.pings || [],
@@ -529,7 +515,6 @@
 
   async function startPollingHandle(handle) {
     fileHandle = handle;
-    stopDemo();
     lastFileContent = "";
     if (filePollTimer) clearInterval(filePollTimer);
     await pollFileOnce();
@@ -588,66 +573,12 @@
       const parsed = parseLuaTable(text);
       if (parsed && parsed.player) {
         lastFileContent = text;
-        const maps = Array.isArray(parsed.treasureMaps) ? parsed.treasureMaps : [];
-        pushStateToServer({ player: parsed.player, treasureMaps: maps });
+        pushStateToServer({ player: parsed.player });
         const nowStr = new Date().toLocaleTimeString();
-        gameStatus.textContent = `Live: ${parsed.player.name} (${maps.length} maps) • ${nowStr}`;
+        gameStatus.textContent = `Live: ${parsed.player.name} • ${nowStr}`;
       }
     } catch {
       // ignore transient write lock
-    }
-  }
-
-  // =========================================================
-  // Demo Mode
-  // =========================================================
-  function startDemo() {
-    if (demoTimer) { stopDemo(); return; }
-    demoBtn.textContent = "Stop";
-    gameStatus.textContent = "Demo Mode active (simulating player + Treasure Maps).";
-    const tick = () => {
-      demoAngle += 0.15;
-      const wx = Math.round(16780 + Math.cos(demoAngle) * 500);
-      const wy = Math.round(9116 + Math.sin(demoAngle) * 500);
-      pushStateToServer({
-        player: {
-          name: "You (Demo)",
-          faction: "Haranya",
-          zoneId: 4,
-          hpPct: 94,
-          worldX: wx,
-          worldY: wy,
-          sextant: worldToSextant(wx, wy),
-        },
-        treasureMaps: [
-          {
-            slot: 12,
-            name: "Treasure Map with Coordinates",
-            kind: "coords",
-            worldX: 15200,
-            worldY: 16800,
-            sextant: worldToSextant(15200, 16800),
-          },
-          {
-            slot: 19,
-            name: "Cleaned Map",
-            kind: "cleaned",
-            worldX: 19500,
-            worldY: 14100,
-            sextant: worldToSextant(19500, 14100),
-          },
-        ],
-      });
-    };
-    tick();
-    demoTimer = setInterval(tick, 1000);
-  }
-
-  function stopDemo() {
-    if (demoTimer) {
-      clearInterval(demoTimer);
-      demoTimer = null;
-      demoBtn.textContent = "Demo";
     }
   }
 
@@ -662,8 +593,6 @@
   function renderSnapshot() {
     markerLayer.clearLayers();
     playerLayer.clearLayers();
-    treasureLayer.clearLayers();
-    lineLayer.clearLayers();
     pingLayer.clearLayers();
 
     const players = latestSnapshot.players || [];
@@ -679,8 +608,6 @@
     } else {
       playersList.innerHTML = "";
     }
-
-    const allVisibleMaps = [];
 
     for (const entry of players) {
       const p = entry.player;
@@ -727,18 +654,6 @@
       `;
       card.onclick = () => map.setView(pos, Math.max(map.getZoom(), 4));
       playersList.appendChild(card);
-
-      const showMapsForPeer = isMe ? toggleMyMaps.checked : toggleFriendMaps.checked;
-      if (showMapsForPeer && Array.isArray(entry.treasureMaps)) {
-        for (const tm of entry.treasureMaps) {
-          allVisibleMaps.push({
-            ...tm,
-            ownerName: p.name,
-            ownerColor: entry.color,
-            isMe,
-          });
-        }
-      }
     }
 
     // 2. Render Permanent Saved Pins
@@ -799,62 +714,7 @@
       pinsList.appendChild(card);
     }
 
-    // 3. Render Treasure Maps
-    mapsCount.textContent = String(allVisibleMaps.length);
-    if (allVisibleMaps.length === 0) {
-      mapsList.innerHTML = '<div class="empty-msg">No Treasure Maps visible.</div>';
-    } else {
-      mapsList.innerHTML = "";
-    }
-
-    for (const tm of allVisibleMaps) {
-      const pos = worldToLatLng(tm.worldX, tm.worldY);
-      let distMeters = null;
-      if (myPlayer) {
-        distMeters = Math.round(Math.hypot(tm.worldX - myPlayer.worldX, tm.worldY - myPlayer.worldY));
-      }
-
-      const icon = L.divIcon({
-        className: "",
-        html: `<div class="treasure-pin">
-          <div class="treasure-icon">X</div>
-          <div class="treasure-tag">${escapeHtml(tm.ownerName)}${distMeters !== null ? ` • ${distMeters}m` : ""}</div>
-        </div>`,
-        iconSize: [0, 0],
-      });
-
-      L.marker(pos, { icon })
-        .bindPopup(
-          `<strong>${escapeHtml(tm.name)}</strong><br/>` +
-          `Owner: ${escapeHtml(tm.ownerName)} (Slot ${tm.slot})<br/>` +
-          `Sextant: ${escapeHtml(tm.sextant || worldToSextant(tm.worldX, tm.worldY))}` +
-          (distMeters !== null ? `<br/>Distance: <strong>${distMeters}m</strong>` : "")
-        )
-        .addTo(treasureLayer);
-
-      if (toggleMapLines.checked && myPlayer) {
-        L.polyline([worldToLatLng(myPlayer.worldX, myPlayer.worldY), pos], {
-          color: "#f59e0b",
-          weight: 1.5,
-          opacity: 0.6,
-          dashArray: "5, 6",
-        }).addTo(lineLayer);
-      }
-
-      const card = document.createElement("div");
-      card.className = "list-item";
-      card.innerHTML = `
-        <div class="item-top">
-          <span>💰 ${escapeHtml(tm.name)}</span>
-          <span>${distMeters !== null ? `${distMeters}m` : ""}</span>
-        </div>
-        <div class="item-sub">${escapeHtml(tm.ownerName)} • ${escapeHtml(tm.sextant || "")}</div>
-      `;
-      card.onclick = () => map.setView(pos, Math.max(map.getZoom(), 4));
-      mapsList.appendChild(card);
-    }
-
-    // 4. Render Temporary Pings
+    // 3. Render Temporary Pings
     for (const ping of pings) {
       const pos = worldToLatLng(ping.worldX, ping.worldY);
       const icon = L.divIcon({
@@ -905,7 +765,6 @@
   };
 
   linkFileBtn.onclick = linkGameFile;
-  demoBtn.onclick = startDemo;
 
   addPinBtn.onclick = () => {
     if (!currentRoomKey) {
@@ -932,9 +791,6 @@
   });
 
   togglePins.onchange = renderSnapshot;
-  toggleMyMaps.onchange = renderSnapshot;
-  toggleFriendMaps.onchange = renderSnapshot;
-  toggleMapLines.onchange = renderSnapshot;
 
   // Auto-join if ?key=... is in URL or saved in localStorage
   const params = new URLSearchParams(window.location.search);

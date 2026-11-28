@@ -18,7 +18,7 @@
       <div class="sidebar-header">
         <div>
           <h1>AA Live Map</h1>
-          <span class="subtitle">Real-time Squad &amp; Treasure Maps</span>
+          <span class="subtitle">Real-time Squad &amp; Tactical Pins</span>
         </div>
         <span id="wsBadge" class="badge badge-off">Disconnected</span>
       </div>
@@ -37,16 +37,15 @@
         <div id="roomInfo" class="hint">Enter a room key and share the invite link with your friends.</div>
       </section>
 
-      <!-- Game Link -->
+      <!-- Game Link & Pins -->
       <section class="panel">
         <div class="panel-title">Game Connection</div>
         <button id="linkFileBtn" class="btn btn-accent btn-full">
           Connect to Game (live_state.lua)
         </button>
-        <div class="row row-gap">
-          <button id="addPinBtn" class="btn btn-gold btn-full">+ Add Permanent Pin</button>
-          <button id="demoBtn" class="btn btn-ghost">Demo</button>
-        </div>
+        <button id="addPinBtn" class="btn btn-gold btn-full">
+          + Add Permanent Pin
+        </button>
         <div id="gameStatus" class="hint">
           Select <code>Addon/aa_live_map/live_state.lua</code> (Chrome/Edge).
         </div>
@@ -54,22 +53,10 @@
 
       <!-- Map Filters -->
       <section class="panel">
-        <div class="panel-title">Layers &amp; Filters</div>
+        <div class="panel-title">Display</div>
         <label class="toggle-row">
           <input id="togglePins" type="checkbox" checked />
           <span>Show permanent pins</span>
-        </label>
-        <label class="toggle-row">
-          <input id="toggleMyMaps" type="checkbox" checked />
-          <span>My Treasure Maps</span>
-        </label>
-        <label class="toggle-row">
-          <input id="toggleFriendMaps" type="checkbox" checked />
-          <span>Friends' Treasure Maps</span>
-        </label>
-        <label class="toggle-row">
-          <input id="toggleMapLines" type="checkbox" checked />
-          <span>Distance lines to treasures</span>
         </label>
         <label class="toggle-row">
           <input id="toggleFollowMe" type="checkbox" />
@@ -94,16 +81,6 @@
         </div>
         <div id="pinsList" class="list-container">
           <div class="empty-msg">No saved pins. Click "+ Add Permanent Pin" or right-click the map.</div>
-        </div>
-      </section>
-
-      <!-- Treasure Maps -->
-      <section class="panel panel-scroll">
-        <div class="panel-title">
-          Treasure Maps <span id="mapsCount" class="count-pill">0</span>
-        </div>
-        <div id="mapsList" class="list-container">
-          <div class="empty-msg">No Treasure Maps visible.</div>
         </div>
       </section>
     </aside>
