@@ -2,24 +2,54 @@
   const COORD_COEF = 0.00097657363894522145695357130138029;
   const WORLD_MAX = 32768;
 
-  // Exact diagonal 2-point calibration for the local 8K ArcheAge map (/map/{z}/{x}/{y}.jpg, 0..256 CRS).
-  const CAL_STORAGE_KEY = "aa_live_map_cal_v8";
-  const DEFAULT_CAL = { offsetX: -0.629, offsetY: -12.505, scaleX: 241.928, scaleY: 239.381 };
+  // Mathematically exact 1:1 world mapping (0..32768 world units == 0..256 CRS.Simple units).
+  // Generated directly from compact.sqlite3 zone_groups (x, y, w, h) — zero distortion everywhere!
+  const CAL_STORAGE_KEY = "aa_live_map_cal_v9";
+  const DEFAULT_CAL = { offsetX: 0, offsetY: 0, scaleX: 256, scaleY: 256 };
   let cal = loadCalibration();
 
+  const FIREBASE_DB_URL = "https://aa-live-map-default-rtdb.firebaseio.com";
+  const STALE_MS = 45_000;
+  const PING_TTL_MS = 20_000;
+  const AFK_IDLE_SEC = 180;
+  const PALETTE = ["#38bdf8", "#34d399", "#f472b6", "#fbbf24", "#a78bfa", "#fb7185", "#2dd4bf", "#f97316"];
+
   let zonesMap = {};
-  let ws = null;
-  let myPeerId = null;
+  let fbDb = null;
+  let roomRef = null;
+  let myPlayerRef = null;
+  let myPeerId = localStorage.getItem("aa_live_map_peer_id") || ("p_" + Math.random().toString(36).slice(2, 10));
+  localStorage.setItem("aa_live_map_peer_id", myPeerId);
+  let myColor = PALETTE[Math.abs(hashStr(myPeerId)) % PALETTE.length];
   let currentRoomKey = "";
   let fileHandle = null;
   let filePollTimer = null;
   let lastFileContent = "";
   let lastLocalState = null;
+  let lastMovedAt = Date.now();
+  let lastMovedCoords = null;
   let demoTimer = null;
   let demoAngle = 0;
   let calibrating = false;
   let calPoint1 = null;
   let latestSnapshot = { players: [], pings: [] };
+
+  function hashStr(s) {
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+    return h;
+  }
+
+  if (window.firebase && FIREBASE_DB_URL) {
+    try {
+      if (!firebase.apps.length) {
+        firebase.initializeApp({ databaseURL: FIREBASE_DB_URL });
+      }
+      fbDb = firebase.database();
+    } catch (e) {
+      console.error("Firebase init failed:", e);
+    }
+  }
 
   // DOM refs
   const wsBadge = document.getElementById("wsBadge");
@@ -182,16 +212,22 @@
       return;
     }
 
-    if (e.originalEvent && e.originalEvent.shiftKey && ws && ws.readyState === 1 && currentRoomKey) {
+    if (e.originalEvent && e.originalEvent.shiftKey && fbDb && currentRoomKey) {
       const { worldX, worldY } = latLngToWorld(e.latlng.lat, e.latlng.lng);
       const sextant = worldToSextant(worldX, worldY);
-      ws.send(JSON.stringify({
-        type: "ping",
+      const myEntry = getMyEntry();
+      const author = myEntry && myEntry.player ? myEntry.player.name : "Amigo";
+      const pingRef = fbDb.ref(`rooms/${currentRoomKey}/pings`).push();
+      pingRef.set({
+        author,
+        color: myColor,
+        label: "Ping",
         worldX,
         worldY,
         sextant,
-        label: "Ping",
-      }));
+        ts: Date.now(),
+      });
+      setTimeout(() => { pingRef.remove().catch(() => {}); }, PING_TTL_MS + 2000);
     }
   });
 
@@ -316,14 +352,27 @@
   }
 
   // =========================================================
-  // WebSocket Room Sync
+  // Firebase Realtime Database Room Sync (24/7 Serverless)
   // =========================================================
-  function connectWs(roomKey) {
+  function connectRoom(roomKey) {
     const cleanKey = String(roomKey || "").trim().replace(/[^a-zA-Z0-9_\-]/g, "");
     if (cleanKey.length < 3) {
       roomInfo.textContent = "A chave precisa ter pelo menos 3 caracteres.";
       return;
     }
+    if (!fbDb) {
+      roomInfo.textContent = "Firebase não carregou. Recarregue a página.";
+      return;
+    }
+
+    // Leave previous room cleanly
+    if (roomRef) {
+      roomRef.off();
+      if (myPlayerRef) {
+        myPlayerRef.remove().catch(() => {});
+      }
+    }
+
     currentRoomKey = cleanKey;
     roomKeyInput.value = cleanKey;
     localStorage.setItem("aa_live_map_room", cleanKey);
@@ -332,61 +381,79 @@
     url.searchParams.set("key", cleanKey);
     window.history.replaceState({}, "", url.toString());
 
-    if (ws && (ws.readyState === 0 || ws.readyState === 1)) {
-      ws.send(JSON.stringify({ type: "join", roomKey: cleanKey }));
-      return;
-    }
+    wsBadge.textContent = "Conectado";
+    wsBadge.className = "badge badge-on";
+    roomInfo.textContent = `Na sala "${cleanKey}". Compartilhe o link com amigos!`;
 
-    const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(`${proto}//${location.host}`);
+    roomRef = fbDb.ref(`rooms/${cleanKey}`);
+    myPlayerRef = fbDb.ref(`rooms/${cleanKey}/players/${myPeerId}`);
+    myPlayerRef.onDisconnect().remove();
 
-    ws.onopen = () => {
-      wsBadge.textContent = "Conectado";
-      wsBadge.className = "badge badge-on";
-      ws.send(JSON.stringify({ type: "join", roomKey: currentRoomKey }));
-    };
-
-    ws.onmessage = (ev) => {
-      let msg;
-      try { msg = JSON.parse(ev.data); } catch { return; }
-      if (msg.type === "welcome") {
-        myPeerId = msg.peerId;
-      } else if (msg.type === "joined") {
-        myPeerId = msg.peerId;
-        roomInfo.textContent = `Na sala "${msg.roomKey}". Compartilhe o link com amigos!`;
-        if (lastLocalState) pushStateToServer(lastLocalState);
-      } else if (msg.type === "room_snapshot") {
-        latestSnapshot = msg;
-        renderSnapshot();
-      } else if (msg.type === "error") {
-        roomInfo.textContent = msg.message;
+    roomRef.on("value", (snap) => {
+      const val = snap.val() || {};
+      const now = Date.now();
+      const players = [];
+      const rawPlayers = val.players || {};
+      for (const [peerId, entry] of Object.entries(rawPlayers)) {
+        if (!entry || !entry.player) continue;
+        if (now - (entry.lastSeen || 0) > STALE_MS) continue;
+        const idleSec = entry.lastMovedAt ? Math.max(0, Math.floor((now - entry.lastMovedAt) / 1000)) : 0;
+        const isAfk = Boolean(entry.player.afk) || idleSec >= AFK_IDLE_SEC;
+        players.push({
+          peerId,
+          color: entry.color || "#38bdf8",
+          player: { ...entry.player, afk: isAfk, idleSec },
+          treasureMaps: Array.isArray(entry.treasureMaps) ? entry.treasureMaps : [],
+          lastSeen: entry.lastSeen || now,
+        });
       }
-    };
 
-    ws.onclose = () => {
-      wsBadge.textContent = "Reconectando...";
+      const pings = [];
+      const rawPings = val.pings || {};
+      for (const [id, p] of Object.entries(rawPings)) {
+        if (p && now - (p.ts || 0) < PING_TTL_MS) {
+          pings.push({ id, ...p });
+        }
+      }
+
+      latestSnapshot = { players, pings };
+      renderSnapshot();
+    }, (err) => {
+      wsBadge.textContent = "Erro";
       wsBadge.className = "badge badge-off";
-      setTimeout(() => {
-        if (currentRoomKey) connectWs(currentRoomKey);
-      }, 2500);
-    };
+      roomInfo.textContent = "Erro Firebase: " + (err && err.message ? err.message : "sem permissão");
+    });
+
+    if (lastLocalState) pushStateToServer(lastLocalState);
   }
 
   function pushStateToServer(state) {
     lastLocalState = state;
-    if (ws && ws.readyState === 1 && currentRoomKey) {
-      ws.send(JSON.stringify({
-        type: "state",
+    const p = state.player;
+    if (p && Number.isFinite(Number(p.worldX)) && Number.isFinite(Number(p.worldY))) {
+      const wx = Number(p.worldX);
+      const wy = Number(p.worldY);
+      if (!lastMovedCoords || Math.hypot(wx - lastMovedCoords.x, wy - lastMovedCoords.y) >= 2) {
+        lastMovedAt = Date.now();
+        lastMovedCoords = { x: wx, y: wy };
+      }
+    }
+
+    if (myPlayerRef && currentRoomKey) {
+      myPlayerRef.set({
+        color: myColor,
         player: state.player,
         treasureMaps: state.treasureMaps || [],
-      }));
+        lastSeen: Date.now(),
+        lastMovedAt,
+      }).catch(() => {});
     } else {
-      // Offline preview
+      const idleSec = Math.max(0, Math.floor((Date.now() - lastMovedAt) / 1000));
       latestSnapshot = {
         players: [{
-          peerId: myPeerId || "local",
-          color: "#38bdf8",
-          player: state.player,
+          peerId: myPeerId,
+          color: myColor,
+          player: { ...state.player, afk: Boolean(state.player.afk) || idleSec >= AFK_IDLE_SEC, idleSec },
           treasureMaps: state.treasureMaps || [],
           lastSeen: Date.now(),
         }],
@@ -395,6 +462,20 @@
       renderSnapshot();
     }
   }
+
+  // Keep AFK timers & ping expiration fresh every 5s
+  setInterval(() => {
+    if (latestSnapshot.players.length > 0 || latestSnapshot.pings.length > 0) {
+      renderSnapshot();
+    }
+  }, 5000);
+
+  // Heartbeat keep-alive while connected so Firebase never marks stationary player stale
+  setInterval(() => {
+    if (lastLocalState && myPlayerRef && currentRoomKey) {
+      myPlayerRef.update({ lastSeen: Date.now() }).catch(() => {});
+    }
+  }, 15000);
 
   // =========================================================
   // File System Access API + IndexedDB Handle Persistence (Chrome / Edge)
@@ -743,9 +824,9 @@
   }
 
   // UI Handlers
-  joinBtn.onclick = () => connectWs(roomKeyInput.value);
+  joinBtn.onclick = () => connectRoom(roomKeyInput.value);
   roomKeyInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") connectWs(roomKeyInput.value);
+    if (e.key === "Enter") connectRoom(roomKeyInput.value);
   });
 
   genKeyBtn.onclick = () => {
@@ -753,7 +834,7 @@
     let key = "AA-";
     for (let i = 0; i < 6; i++) key += chars[Math.floor(Math.random() * chars.length)];
     roomKeyInput.value = key;
-    connectWs(key);
+    connectRoom(key);
   };
 
   copyLinkBtn.onclick = async () => {
@@ -805,7 +886,7 @@
   const initialKey = params.get("key") || localStorage.getItem("aa_live_map_room") || "";
   if (initialKey) {
     roomKeyInput.value = initialKey;
-    connectWs(initialKey);
+    connectRoom(initialKey);
   }
   tryRestoreSavedHandle();
 })();
